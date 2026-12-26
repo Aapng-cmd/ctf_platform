@@ -132,7 +132,7 @@ func (a *App) ChallengeJSON(c *gin.Context) {
 	a.DB.Model(&models.Solve{}).Where("challenge_id = ?", ch.ID).Count(&solves)
 	fb := scoring.FirstBlood(a.DB, ch.ID)
 	fbName := ""
-	if fb != nil {
+	if fb != nil && !fb.User.Hidden && !fb.User.Banned {
 		fbName = fb.User.Name
 	}
 	hints := []gin.H{}
@@ -174,10 +174,17 @@ func (a *App) AttemptFlag(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"success": false, "errors": []string{"CTF is not active"}})
 		return
 	}
+	if !a.canSeeChallenges(u) {
+		c.JSON(http.StatusForbidden, gin.H{"success": false, "errors": []string{"Forbidden"}})
+		return
+	}
 	if !a.Limiter.Allow("attempt:" + strconv.Itoa(int(u.ID))) {
 		c.JSON(http.StatusTooManyRequests, gin.H{"success": false, "errors": []string{"You're submitting flags too fast"}})
 		return
 	}
+	mu := &a.playerMu[u.ID%uint(len(a.playerMu))]
+	mu.Lock()
+	defer mu.Unlock()
 	id, _ := strconv.Atoi(c.Param("id"))
 	var body struct {
 		Submission string `json:"submission"`
@@ -186,6 +193,10 @@ func (a *App) AttemptFlag(c *gin.Context) {
 		body.Submission = c.PostForm("submission")
 	}
 	provided := strings.TrimSpace(body.Submission)
+	if len(provided) > 4096 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "errors": []string{"Flag is too long"}})
+		return
+	}
 	var ch models.Challenge
 	if err := a.DB.Preload("Flags").First(&ch, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "errors": []string{"Challenge not found"}})
@@ -237,20 +248,20 @@ func (a *App) AttemptFlag(c *gin.Context) {
 
 func matchFlags(flags []models.Flag, provided string) bool {
 	for _, f := range flags {
-		content := f.Content
-		got := provided
-		if f.Data == "case_insensitive" {
-			content = strings.ToLower(content)
-			got = strings.ToLower(got)
-		}
+		fold := f.Data == "case_insensitive"
 		switch f.Type {
 		case models.FlagRegex:
-			re, err := regexp.Compile(content)
+			// The pattern covers the whole answer, as in CTFd.
+			pattern := `\A(?:` + f.Content + `)\z`
+			if fold {
+				pattern = "(?i)" + pattern
+			}
+			re, err := regexp.Compile(pattern)
 			if err == nil && re.MatchString(provided) {
 				return true
 			}
 		default:
-			if got == content {
+			if provided == f.Content || fold && strings.ToLower(provided) == strings.ToLower(f.Content) {
 				return true
 			}
 		}
@@ -282,19 +293,22 @@ func (a *App) UnlockHint(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "errors": []string{"Hint not found"}})
 		return
 	}
+	mu := &a.playerMu[u.ID%uint(len(a.playerMu))]
+	mu.Lock()
+	defer mu.Unlock()
+	var ch models.Challenge
+	solved := scoring.SolvedIDs(a.DB, u.ID, nil, false)
+	if !a.canSeeChallenges(u) || a.DB.First(&ch, hint.ChallengeID).Error != nil || !a.canAccessChallenge(ch, solved, u.IsAdmin()) {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "errors": []string{"Hint not found"}})
+		return
+	}
 	unlocked := scoring.UnlockedHintIDs(a.DB, u.ID, nil, false)
 	if unlocked[hint.ID] {
 		c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"content": hint.Content, "cost": hint.Cost}})
 		return
 	}
-	solved := scoring.SolvedIDs(a.DB, u.ID, nil, false)
 	if solved[hint.ChallengeID] {
 		c.JSON(http.StatusForbidden, gin.H{"success": false, "errors": []string{"You already solved this"}})
-		return
-	}
-	var ch models.Challenge
-	if a.DB.First(&ch, hint.ChallengeID).Error != nil || !ch.Listed() {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "errors": []string{"Hint not found"}})
 		return
 	}
 	un := models.Unlock{UserID: u.ID, Target: hint.ID, Type: models.UnlockHint, Date: time.Now()}
@@ -307,11 +321,20 @@ func (a *App) UnlockHint(c *gin.Context) {
 
 func (a *App) ChallengeSolvesJSON(c *gin.Context) {
 	u := middleware.CurrentUser(c)
-	if !a.canSeeScores(u) {
+	if !a.canSeeScores(u) || !a.canSeeChallenges(u) {
 		c.JSON(http.StatusForbidden, gin.H{"success": false, "errors": []string{"Forbidden"}})
 		return
 	}
 	id, _ := strconv.Atoi(c.Param("id"))
+	var ch models.Challenge
+	solved := map[uint]bool{}
+	if u != nil {
+		solved = scoring.SolvedIDs(a.DB, u.ID, nil, false)
+	}
+	if a.DB.First(&ch, id).Error != nil || !a.canAccessChallenge(ch, solved, u != nil && u.IsAdmin()) {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "errors": []string{"Challenge not found"}})
+		return
+	}
 	q := a.DB.Preload("User").Where("challenge_id = ?", id).Order("date ASC")
 	if fr := a.freezeFor(u); fr != nil {
 		q = q.Where("date <= ?", *fr)
@@ -319,12 +342,12 @@ func (a *App) ChallengeSolvesJSON(c *gin.Context) {
 	var solves []models.Solve
 	q.Find(&solves)
 	var data []gin.H
-	for i, s := range solves {
+	for _, s := range solves {
 		name := s.User.Name
 		if s.User.Hidden || s.User.Banned {
 			continue
 		}
-		data = append(data, gin.H{"account_id": a.solveAccountID(s), "name": name, "date": s.Date, "place": i + 1})
+		data = append(data, gin.H{"account_id": a.solveAccountID(s), "name": name, "date": s.Date, "place": len(data) + 1})
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
 }

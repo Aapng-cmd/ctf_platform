@@ -15,7 +15,7 @@
       <div class="form-text">{{.ZoneNow}}</div>
     </div>
     <div class="row">
-      <div class="col mb-3">
+      <div class="col-sm-6 col-xl-3 mb-3">
         <label class="form-label" data-i18n="Challenge Visibility">Challenge Visibility</label>
         <select class="form-select" name="challenge_visibility">
           {{$v := index .Config "challenge_visibility"}}
@@ -24,7 +24,7 @@
           <option value="admins_only" {{if eq $v "admins_only"}}selected{{end}} data-i18n="admins_only">admins_only</option>
         </select>
       </div>
-      <div class="col mb-3">
+      <div class="col-sm-6 col-xl-3 mb-3">
         <label class="form-label" data-i18n="Score Visibility">Score Visibility</label>
         <select class="form-select" name="score_visibility">
           {{$v := index .Config "score_visibility"}}
@@ -34,7 +34,7 @@
           <option value="admins_only" {{if eq $v "admins_only"}}selected{{end}} data-i18n="admins_only">admins_only</option>
         </select>
       </div>
-      <div class="col mb-3">
+      <div class="col-sm-6 col-xl-3 mb-3">
         <label class="form-label" data-i18n="Account Visibility">Account Visibility</label>
         <select class="form-select" name="account_visibility">
           {{$v := index .Config "account_visibility"}}
@@ -43,7 +43,7 @@
           <option value="admins_only" {{if eq $v "admins_only"}}selected{{end}} data-i18n="admins_only">admins_only</option>
         </select>
       </div>
-      <div class="col mb-3">
+      <div class="col-sm-6 col-xl-3 mb-3">
         <label class="form-label" data-i18n="Registration">Registration</label>
         <select class="form-select" name="registration_visibility">
           {{$v := index .Config "registration_visibility"}}

@@ -36,6 +36,14 @@ func main() {
 	cfg := config.Load()
 	_ = os.MkdirAll(cfg.UploadDir, 0o755)
 	_ = os.MkdirAll(cfg.DataDir, 0o755)
+	secret, generated, err := config.SessionSecret(cfg.SecretKey, cfg.DataDir)
+	if err != nil {
+		log.Fatalf("secret key: %v", err)
+	}
+	if generated {
+		log.Printf("SECRET_KEY is empty, short or a published example: using a random key kept in %s", cfg.DataDir)
+	}
+	cfg.SecretKey = secret
 
 	gdb, err := db.Open(cfg)
 	if err != nil {
@@ -75,7 +83,7 @@ func main() {
 		gzip.WithExcludedExtensions([]string{".woff2", ".woff", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".zip", ".gz"}),
 		gzip.WithExcludedPathsRegexs([]string{`^/files/`, `^/swagger/`}),
 	))
-	r.MaxMultipartMemory = 512 << 20
+	r.MaxMultipartMemory = 8 << 20 // the rest of an upload goes to a temp file
 
 	// Registered before the session middlewares so assets skip the session cookie and user lookup.
 	r.Group("/static", staticCache()).Static("", filepath.Join("web", "static"))
@@ -90,6 +98,7 @@ func main() {
 	})
 	r.Use(sessions.Sessions("session", storeSess))
 	r.Use(middleware.LoadUser(gdb))
+	r.Use(middleware.LimitBody())
 	r.Use(middleware.CSRF(st))
 	r.Use(middleware.SetupGuard(st))
 
@@ -145,7 +154,7 @@ func main() {
 		api.GET("/users/:id", app.APIUser)
 		api.GET("/teams", app.APITeams)
 		api.GET("/teams/:id", app.APITeam)
-		api.GET("/notifications", app.APINotifications)
+		api.GET("/notifications", middleware.Authed(), app.APINotifications)
 		api.POST("/unlocks", middleware.Authed(), middleware.NotBanned(), app.APIUnlocks)
 		api.GET("/ad/scoreboard", app.APIADScoreboard)
 		api.GET("/ad/status", app.APIADStatus)

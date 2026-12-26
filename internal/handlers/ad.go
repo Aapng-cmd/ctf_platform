@@ -408,7 +408,7 @@ func (a *App) DashboardPage(c *gin.Context) {
 	}
 	a.HTML(c, http.StatusOK, "dashboard.html", gin.H{
 		"Title": "Dashboard", "Board": a.dashboardData(u),
-		"PageScript": "/static/js/dashboard.js?v=10", "Flashes": a.flashes(c),
+		"PageScript": "/static/js/dashboard.js?v=11", "Flashes": a.flashes(c),
 	})
 }
 

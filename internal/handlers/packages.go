@@ -524,20 +524,29 @@ func (a *App) acceptArchive(c *gin.Context, kind string) (any, string, error) {
 		return nil, "", err
 	}
 	root := filepath.Join(base, "src")
-	if err := tasks.Unzip(zipPath, root); err != nil {
+	err = tasks.Unzip(zipPath, root)
+	_ = os.Remove(zipPath)
+	if err != nil {
+		_ = os.RemoveAll(base)
 		return nil, "", err
 	}
 	switch kind {
 	case "ad":
 		spec, err := tasks.ParseAD(root)
 		if err == nil && spec.Name == "checker" {
-			if base := strings.TrimSpace(strings.TrimSuffix(filepath.Base(fh.Filename), filepath.Ext(fh.Filename))); base != "" && len(base) <= 80 {
-				spec.Name = base
+			if name := strings.TrimSpace(strings.TrimSuffix(filepath.Base(fh.Filename), filepath.Ext(fh.Filename))); name != "" && len(name) <= 80 {
+				spec.Name = name
 			}
+		}
+		if err != nil {
+			_ = os.RemoveAll(base)
 		}
 		return spec, root, err
 	default:
 		spec, err := tasks.ParseJeopardy(root)
+		if err != nil {
+			_ = os.RemoveAll(base)
+		}
 		return spec, root, err
 	}
 }

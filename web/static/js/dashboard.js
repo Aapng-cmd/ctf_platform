@@ -193,7 +193,11 @@
       h += '<td class="ad-col-team"><div class="ad-team" data-fold="' + team.account_id + '" role="button" tabindex="0" aria-expanded="' + (closed ? "false" : "true") + '" aria-label="' + esc(foldLabel) + '">';
       h += '<span class="ad-place p' + team.pos + '">' + team.pos + "</span>";
       h += '<span class="ad-team-text">';
-      h += '<a class="ad-team-name" href="/teams/' + team.account_id + '" title="' + esc(team.name) + '">' + esc(team.name) + "</a>";
+      if (state.archive) {
+        h += '<span class="ad-team-name" title="' + esc(team.name) + '">' + esc(team.name) + "</span>";
+      } else {
+        h += '<a class="ad-team-name" href="/teams/' + team.account_id + '" title="' + esc(team.name) + '">' + esc(team.name) + "</a>";
+      }
       if (!state.archive) h += '<span class="ad-team-ip">' + esc(team.host || "—") + "</span>";
       h += "</span>";
       if (mine) h += '<span class="ad-you">' + esc(T("dash.you")) + "</span>";

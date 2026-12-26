@@ -1,9 +1,30 @@
 {{template "head" .}}
 {{template "navbar" .}}
 {{template "flashes" .}}
+{{if eq .RequestPath "/"}}
+<main class="container py-5 home">
+  {{template "hoist"}}
+  <div>
+    <article class="markdown-body">
+      {{md .Page.Content}}
+    </article>
+    <div class="home-actions">
+      {{if .User}}
+      <a class="btn btn-primary" href="/challenges" data-i18n="nav.challenges">Challenges</a>
+      {{if .IsAD}}<a class="btn btn-outline-light" href="/dashboard" data-i18n="nav.dashboard">Dashboard</a>{{end}}
+      {{else}}
+      <a class="btn btn-primary" href="/register" data-i18n="nav.register">Register</a>
+      <a class="btn btn-outline-light" href="/login" data-i18n="nav.login">Login</a>
+      {{end}}
+      <a class="btn btn-outline-light" href="/scoreboard" data-i18n="nav.scoreboard">Scoreboard</a>
+    </div>
+  </div>
+</main>
+{{else}}
 <main class="container py-5">
   <article class="page-content markdown-body">
     {{md .Page.Content}}
   </article>
 </main>
+{{end}}
 {{template "footer" .}}

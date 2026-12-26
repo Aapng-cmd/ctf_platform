@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"crypto/subtle"
 	"net/http"
 	"net/url"
 	"strings"
@@ -31,7 +32,12 @@ func LoadUser(db *gorm.DB) gin.HandlerFunc {
 		if id != 0 {
 			var u models.User
 			if err := db.Preload("Team").First(&u, id).Error; err == nil {
-				c.Set(UserKey, &u)
+				// A ban or a password change ends sessions that are already open.
+				stamp, _ := s.Get("auth").(string)
+				want := webutil.SessionStamp(u.Password)
+				if !u.Banned && subtle.ConstantTimeCompare([]byte(stamp), []byte(want)) == 1 {
+					c.Set(UserKey, &u)
+				}
 			}
 		}
 		c.Next()
@@ -92,7 +98,7 @@ func NotBanned() gin.HandlerFunc {
 				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"success": false, "errors": []string{"You have been banned"}})
 				return
 			}
-			c.HTML(http.StatusForbidden, "error.html", gin.H{"title": "Banned", "message": "You have been banned from this CTF."})
+			c.String(http.StatusForbidden, "You have been banned from this CTF.")
 			c.Abort()
 			return
 		}
@@ -130,7 +136,38 @@ func SecurityHeaders() gin.HandlerFunc {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "same-origin")
-		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		// Swagger UI ships its own inline script and is served to localhost only.
+		script := "'self' 'unsafe-inline'"
+		if !strings.HasPrefix(c.Request.URL.Path, "/swagger") {
+			nonce := webutil.RandomHex(16)
+			c.Set("csp_nonce", nonce)
+			script = "'self' 'nonce-" + nonce + "'"
+		}
+		h.Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src "+script+"; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		c.Next()
+	}
+}
+
+const (
+	maxBody      = 12 << 20  // an 8 MB avatar plus the form around it
+	maxAdminBody = 520 << 20 // a 512 MB task archive
+)
+
+// LimitBody caps the request before the form is parsed. Only a signed-in admin
+// may send a task archive. It runs after LoadUser and before CSRF.
+func LimitBody() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		limit := int64(maxBody)
+		if u := CurrentUser(c); u != nil && u.IsAdmin() && strings.HasPrefix(c.Request.URL.Path, "/admin/") {
+			limit = maxAdminBody
+		}
+		if c.Request.ContentLength > limit {
+			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"success": false, "errors": []string{"Request is too large"}})
+			return
+		}
+		if c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		}
 		c.Next()
 	}
 }
@@ -157,7 +194,7 @@ func CSRF(cfg *store.Store) gin.HandlerFunc {
 			if got == "" {
 				got = c.GetHeader("CSRF-Token")
 			}
-			if got != token {
+			if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
 				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"success": false, "errors": []string{"Invalid CSRF token"}})
 				return
 			}

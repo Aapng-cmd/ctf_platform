@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aapng-cmd/ctf_platform/internal/middleware"
 	"github.com/aapng-cmd/ctf_platform/internal/models"
 	"github.com/aapng-cmd/ctf_platform/internal/scoring"
 	"github.com/aapng-cmd/ctf_platform/internal/webutil"
@@ -278,6 +279,13 @@ func (a *App) AdminChallengeDelete(c *gin.Context) {
 	a.DB.Where("challenge_id = ?", id).Delete(&models.Flag{})
 	a.DB.Where("challenge_id = ?", id).Delete(&models.Hint{})
 	a.DB.Where("challenge_id = ?", id).Delete(&models.Tag{})
+	var files []models.File
+	a.DB.Where("challenge_id = ?", id).Find(&files)
+	for _, f := range files {
+		if path, err := webutil.UploadPath(a.Cfg.UploadDir, f.Location); err == nil {
+			_ = os.Remove(path)
+		}
+	}
 	a.DB.Where("challenge_id = ?", id).Delete(&models.File{})
 	a.DB.Where("challenge_id = ?", id).Delete(&models.Solve{})
 	a.DB.Where("challenge_id = ?", id).Delete(&models.Submission{})
@@ -330,9 +338,22 @@ func (a *App) AdminUserEditPOST(c *gin.Context) {
 		c.Redirect(http.StatusFound, "/admin/users")
 		return
 	}
+	back := "/admin/users/" + strconv.Itoa(id)
+	name, email := strings.TrimSpace(c.PostForm("name")), strings.TrimSpace(c.PostForm("email"))
+	if name != user.Name && !webutil.ValidUserName(name) || email != user.Email && !webutil.ValidEmail(email) {
+		a.flash(c, "danger", "Invalid name or email")
+		c.Redirect(http.StatusFound, back)
+		return
+	}
+	// A banned admin cannot sign in, so banning the last one locks the panel.
+	if c.PostForm("banned") == "on" && user.IsAdmin() && !user.Banned && a.adminCount() <= 1 {
+		a.flash(c, "danger", "The last admin cannot be removed")
+		c.Redirect(http.StatusFound, back)
+		return
+	}
 	updates := map[string]any{
-		"name":        strings.TrimSpace(c.PostForm("name")),
-		"email":       strings.TrimSpace(c.PostForm("email")),
+		"name":        name,
+		"email":       email,
 		"website":     c.PostForm("website"),
 		"affiliation": c.PostForm("affiliation"),
 		"country":     c.PostForm("country"),
@@ -341,7 +362,7 @@ func (a *App) AdminUserEditPOST(c *gin.Context) {
 		"verified":    c.PostForm("verified") == "on",
 	}
 	if typ := c.PostForm("type"); typ == models.UserTypeUser || typ == models.UserTypeAdmin {
-		if user.IsAdmin() && typ != models.UserTypeAdmin && a.adminCount() <= 1 {
+		if user.IsAdmin() && !user.Banned && typ != models.UserTypeAdmin && a.adminCount() <= 1 {
 			a.flash(c, "danger", "The last admin cannot be removed")
 			c.Redirect(http.StatusFound, "/admin/users/"+strconv.Itoa(id))
 			return
@@ -351,14 +372,27 @@ func (a *App) AdminUserEditPOST(c *gin.Context) {
 	if p := c.PostForm("password"); p != "" {
 		if len(p) < 6 {
 			a.flash(c, "danger", "Password must be at least 6 characters.")
-			c.Redirect(http.StatusFound, "/admin/users/"+strconv.Itoa(id))
+			c.Redirect(http.StatusFound, back)
+			return
+		}
+		if a.longPassword(c, p, back) {
 			return
 		}
 		if hash, err := webutil.HashPassword(p); err == nil {
 			updates["password"] = hash
 		}
 	}
-	a.DB.Model(&user).Updates(updates)
+	if err := a.DB.Model(&user).Updates(updates).Error; err != nil {
+		a.flash(c, "danger", "That name or email is already taken")
+		c.Redirect(http.StatusFound, back)
+		return
+	}
+	if hash, ok := updates["password"].(string); ok {
+		if me := middleware.CurrentUser(c); me != nil && me.ID == user.ID {
+			user.Password = hash
+			a.signIn(c, &user)
+		}
+	}
 	a.flash(c, "success", "User updated")
 	c.Redirect(http.StatusFound, "/admin/users/"+strconv.Itoa(id))
 }
@@ -366,7 +400,7 @@ func (a *App) AdminUserEditPOST(c *gin.Context) {
 func (a *App) AdminUserDelete(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	var user models.User
-	if a.DB.First(&user, id).Error == nil && user.IsAdmin() && a.adminCount() <= 1 {
+	if a.DB.First(&user, id).Error == nil && user.IsAdmin() && !user.Banned && a.adminCount() <= 1 {
 		a.flash(c, "danger", "The last admin cannot be removed")
 		c.Redirect(http.StatusFound, "/admin/users/"+strconv.Itoa(id))
 		return
@@ -378,7 +412,7 @@ func (a *App) AdminUserDelete(c *gin.Context) {
 
 func (a *App) adminCount() int64 {
 	var n int64
-	a.DB.Model(&models.User{}).Where("type = ?", models.UserTypeAdmin).Count(&n)
+	a.DB.Model(&models.User{}).Where("type = ? AND banned = ?", models.UserTypeAdmin, false).Count(&n)
 	return n
 }
 
@@ -386,7 +420,10 @@ func (a *App) AdminUserCreate(c *gin.Context) {
 	name := strings.TrimSpace(c.PostForm("name"))
 	email := strings.TrimSpace(c.PostForm("email"))
 	password := c.PostForm("password")
-	if !webutil.ValidName(name) || !webutil.ValidEmail(email) || len(password) < 6 {
+	if a.longPassword(c, password, "/admin/users") {
+		return
+	}
+	if !webutil.ValidUserName(name) || !webutil.ValidEmail(email) || len(password) < 6 {
 		a.flash(c, "danger", "Invalid registration details. Password must be at least 6 characters.")
 		c.Redirect(http.StatusFound, "/admin/users")
 		return
@@ -433,8 +470,14 @@ func (a *App) AdminTeamEditPOST(c *gin.Context) {
 		c.Redirect(http.StatusFound, "/admin/teams")
 		return
 	}
+	name := strings.TrimSpace(c.PostForm("name"))
+	if !webutil.ValidName(name) {
+		a.flash(c, "danger", "Invalid name or email")
+		c.Redirect(http.StatusFound, "/admin/teams/"+strconv.Itoa(id))
+		return
+	}
 	updates := map[string]any{
-		"name":        strings.TrimSpace(c.PostForm("name")),
+		"name":        name,
 		"email":       c.PostForm("email"),
 		"website":     c.PostForm("website"),
 		"affiliation": c.PostForm("affiliation"),
@@ -448,11 +491,18 @@ func (a *App) AdminTeamEditPOST(c *gin.Context) {
 			c.Redirect(http.StatusFound, "/admin/teams/"+strconv.Itoa(id))
 			return
 		}
+		if a.longPassword(c, p, "/admin/teams/"+strconv.Itoa(id)) {
+			return
+		}
 		if hash, err := webutil.HashPassword(p); err == nil {
 			updates["password"] = hash
 		}
 	}
-	a.DB.Model(&team).Updates(updates)
+	if err := a.DB.Model(&team).Updates(updates).Error; err != nil {
+		a.flash(c, "danger", "That team name is already taken")
+		c.Redirect(http.StatusFound, "/admin/teams/"+strconv.Itoa(id))
+		return
+	}
 	a.flash(c, "success", "Team updated")
 	c.Redirect(http.StatusFound, "/admin/teams/"+strconv.Itoa(id))
 }
@@ -680,6 +730,14 @@ func (a *App) AdminReset(c *gin.Context) {
 		a.Flags.DeleteAll()
 	}
 	_ = a.DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&models.ADRound{}).Error
+	_ = a.DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&models.UserAchievement{}).Error
+	// Dynamic tasks go back to their starting value once nobody has solved them.
+	var dynamic []models.Challenge
+	a.DB.Where("type = ?", models.ChallengeDynamic).Find(&dynamic)
+	for i := range dynamic {
+		_ = scoring.RecalcChallenge(a.DB, &dynamic[i])
+	}
+	a.dropADCache()
 	a.flash(c, "success", "Solves, submissions, unlocks, awards and Attack-Defense rounds were wiped")
 	c.Redirect(http.StatusFound, "/admin/config")
 }

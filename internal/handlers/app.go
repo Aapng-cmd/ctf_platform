@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"log"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aapng-cmd/ctf_platform/internal/config"
@@ -28,8 +30,12 @@ type App struct {
 	Limiter     *webutil.RateLimiter
 	AuthLimiter *webutil.RateLimiter
 	ADLimiter   *webutil.RateLimiter
+	IPLimiter   *webutil.RateLimiter
 	tmpl        *template.Template
 	adCache     adBoardCache
+	// playerMu serialises one player's flag attempts and hint unlocks.
+	playerMu [64]sync.Mutex
+	teamMu   sync.Mutex
 }
 
 func New(db *gorm.DB, st *store.Store, cfg config.Config) (*App, error) {
@@ -42,6 +48,8 @@ func New(db *gorm.DB, st *store.Store, cfg config.Config) (*App, error) {
 		AuthLimiter: webutil.NewRateLimiter(time.Minute, 30),
 		// Exploits submit every round; batches of up to 500 flags count as one request.
 		ADLimiter: webutil.NewRateLimiter(time.Minute, 120),
+		// Password checks per address. A whole classroom behind one NAT still fits.
+		IPLimiter: webutil.NewRateLimiter(time.Minute, 300),
 	}
 	if err := a.LoadTemplates(); err != nil {
 		return nil, err
@@ -155,6 +163,7 @@ func (a *App) HTML(c *gin.Context, code int, name string, data gin.H) {
 	u := middleware.CurrentUser(c)
 	data["User"] = u
 	data["CSRF"] = c.GetString("csrf")
+	data["Nonce"] = c.GetString("csp_nonce")
 	data["CTFName"] = a.Store.CTFName()
 	data["UserMode"] = a.Store.UserMode()
 	data["IsTeams"] = a.Store.IsTeams()
@@ -177,9 +186,29 @@ func (a *App) HTML(c *gin.Context, code int, name string, data gin.H) {
 	data["NavPages"] = pages
 	c.Status(code)
 	c.Header("Content-Type", "text/html; charset=utf-8")
+	c.Header("Cache-Control", "no-store")
 	if err := a.tmpl.ExecuteTemplate(c.Writer, name, data); err != nil {
-		c.String(http.StatusInternalServerError, "template error: %v", err)
+		log.Printf("template %s: %v", name, err)
 	}
+}
+
+// signIn starts a fresh session, so nothing from before the login is kept.
+func (a *App) signIn(c *gin.Context, u *models.User) {
+	s := sessions.Default(c)
+	s.Clear()
+	s.Set("user_id", int(u.ID))
+	s.Set("auth", webutil.SessionStamp(u.Password))
+	_ = s.Save()
+}
+
+// longPassword reports input that bcrypt cannot hash and sends the user back.
+func (a *App) longPassword(c *gin.Context, pw, back string) bool {
+	if len(pw) <= webutil.MaxPassword {
+		return false
+	}
+	a.flash(c, "danger", "Password must be 72 bytes or shorter")
+	c.Redirect(http.StatusFound, back)
+	return true
 }
 
 func (a *App) flash(c *gin.Context, kind, msg string) {

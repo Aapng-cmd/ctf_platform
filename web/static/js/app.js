@@ -50,6 +50,22 @@ document.addEventListener("submit", function (e) {
 }, true);
 
 (function () {
+  // Categories the player opened stay open in this tab, also after a search is cleared.
+  const openCatsKey = "ctf-open-cats";
+  let openCats = {};
+  try { openCats = JSON.parse(sessionStorage.getItem(openCatsKey) || "{}") || {}; } catch (e) { openCats = {}; }
+  function setOpen(toggle, body, open) {
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    body.hidden = !open;
+  }
+  function restoreCats() {
+    document.querySelectorAll(".chal-cat").forEach(function (cat) {
+      const body = cat.querySelector(".chal-cat-body");
+      const toggle = cat.querySelector(".category-toggle");
+      if (body && toggle && openCats[cat.dataset.cat]) setOpen(toggle, body, true);
+    });
+  }
+
   document.addEventListener("input", function (e) {
     if (!e.target || e.target.id !== "chal-search") return;
     const q = e.target.value.toLowerCase().trim();
@@ -64,8 +80,7 @@ document.addEventListener("submit", function (e) {
       const toggle = cat.querySelector(".category-toggle");
       if (!body || !toggle) return;
       if (!q) {
-        body.hidden = true;
-        toggle.setAttribute("aria-expanded", "false");
+        setOpen(toggle, body, !!openCats[cat.dataset.cat]);
         return;
       }
       body.hidden = !any;
@@ -85,8 +100,11 @@ document.addEventListener("submit", function (e) {
     const body = toggle.parentElement && toggle.parentElement.querySelector(".chal-cat-body");
     if (!body) return;
     const open = toggle.getAttribute("aria-expanded") === "true";
-    toggle.setAttribute("aria-expanded", open ? "false" : "true");
-    body.hidden = open;
+    setOpen(toggle, body, !open);
+    const name = toggle.parentElement.dataset.cat;
+    if (open) delete openCats[name];
+    else openCats[name] = 1;
+    try { sessionStorage.setItem(openCatsKey, JSON.stringify(openCats)); } catch (err) {}
   });
 
   let currentId = null;
@@ -366,6 +384,7 @@ document.addEventListener("submit", function (e) {
     });
   }
   window.ctfPageInit = function () {
+    restoreCats();
     bindType();
     bindChart();
     enhanceFiles(document);
@@ -515,6 +534,19 @@ function foldTeamTables(root) {
   });
 }
 window.foldTeamTables = foldTeamTables;
+
+// "Add flag" and "Add hint" copy the first row, so labels stay translated.
+document.addEventListener("click", function (e) {
+  const btn = e.target.closest && e.target.closest("[data-add-row]");
+  const box = btn && document.getElementById(btn.getAttribute("data-add-row"));
+  if (!box || !box.firstElementChild) return;
+  const row = box.firstElementChild.cloneNode(true);
+  row.querySelectorAll("input").forEach(function (el) { el.value = ""; });
+  row.querySelectorAll("select").forEach(function (el) { el.selectedIndex = 0; });
+  box.appendChild(row);
+  const first = row.querySelector("input");
+  if (first) first.focus();
+});
 
 document.addEventListener("submit", function (e) {
   const form = e.target;

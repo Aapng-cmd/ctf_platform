@@ -3,6 +3,7 @@
 {{template "flashes" .}}
 <main class="auth-shell">
   <div class="auth-card">
+    {{template "hoist"}}
     <h2 data-i18n="login.title">Login</h2>
     <form method="post">
       <input type="hidden" name="nonce" value="{{.CSRF}}">

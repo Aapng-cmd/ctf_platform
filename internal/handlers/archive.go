@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aapng-cmd/ctf_platform/internal/ad"
+	"github.com/aapng-cmd/ctf_platform/internal/middleware"
 	"github.com/aapng-cmd/ctf_platform/internal/models"
 	"github.com/aapng-cmd/ctf_platform/internal/tasks"
 	"github.com/gin-gonic/gin"
@@ -72,14 +73,15 @@ func (a *App) AdminADEventStop(c *gin.Context) {
 	if a.Flags != nil {
 		a.Flags.DeleteAll()
 	}
+	// Results and round snapshots are already stored under their own names.
+	a.clearADTeamsAndServices()
 	a.dropADCache()
 	a.flash(c, "success", "Attack-Defense stopped")
 	c.Redirect(http.StatusFound, "/archive")
 }
 
-// deleteCheckers stops checker containers and drops their rows. Service names
-// stay, so the next event can attach a new checker. Nothing about a checker is
-// written into the archive.
+// deleteCheckers stops checker containers and drops their rows. Nothing about
+// a checker is written into the archive.
 func (a *App) deleteCheckers() {
 	var checkers []models.ADChecker
 	a.DB.Find(&checkers)
@@ -126,6 +128,17 @@ func (a *App) deleteCheckers() {
 		"checker_id": gorm.Expr("NULL"), "checker_url": "", "checker_service": "",
 	})
 	a.DB.Where("id > ?", 0).Delete(&models.ADChecker{})
+}
+
+// clearADTeamsAndServices drops every team and every Attack-Defense service.
+// Jeopardy tasks stay. Round snapshots, coefficients and player results stay
+// too: those rows already hold the names and the scores.
+func (a *App) clearADTeamsAndServices() {
+	a.DB.Model(&models.User{}).Where("team_id IS NOT NULL").Update("team_id", gorm.Expr("NULL"))
+	a.DB.Where("id > ?", 0).Delete(&models.ADInstance{})
+	a.DB.Where("id > ?", 0).Delete(&models.ADService{})
+	a.DB.Where("id > ?", 0).Delete(&models.TeamRoster{})
+	a.DB.Where("id > ?", 0).Delete(&models.Team{})
 }
 
 func checkerOverlay(dir string) bool {
@@ -197,7 +210,19 @@ func (a *App) AdminADAdjustPOST(c *gin.Context) {
 	c.Redirect(http.StatusFound, "/admin/ad")
 }
 
+// archiveClosed answers for a viewer who may not see scores: the archive is a scoreboard.
+func (a *App) archiveClosed(c *gin.Context) bool {
+	if a.canSeeADDashboard(middleware.CurrentUser(c)) {
+		return false
+	}
+	a.HTML(c, http.StatusForbidden, "error.html", gin.H{"Title": "Archive", "Message": "Scoreboard is not available."})
+	return true
+}
+
 func (a *App) ArchiveList(c *gin.Context) {
+	if a.archiveClosed(c) {
+		return
+	}
 	var events []models.ADEvent
 	a.DB.Where("ended IS NOT NULL").Order("started DESC").Find(&events)
 	a.HTML(c, http.StatusOK, "archive.html", gin.H{
@@ -211,6 +236,9 @@ type archivePack struct {
 }
 
 func (a *App) ArchiveView(c *gin.Context) {
+	if a.archiveClosed(c) {
+		return
+	}
 	id, _ := strconv.Atoi(c.Param("id"))
 	var ev models.ADEvent
 	if a.DB.First(&ev, id).Error != nil || ev.Ended == nil {
@@ -234,7 +262,7 @@ func (a *App) ArchiveView(c *gin.Context) {
 	a.HTML(c, http.StatusOK, "archive_view.html", gin.H{
 		"Title": "Archive", "Event": ev, "HasFrames": len(frames) > 0,
 		"Pack":       template.JS(raw),
-		"PageScript": "/static/js/dashboard.js?v=10",
+		"PageScript": "/static/js/dashboard.js?v=11",
 		"Flashes":    a.flashes(c),
 	})
 }

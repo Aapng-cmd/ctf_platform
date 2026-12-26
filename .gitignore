@@ -5,4 +5,6 @@
 .env
 web/static/uploads/
 dist/
-vendor/
+/vendor/
+__pycache__/
+*.pyc

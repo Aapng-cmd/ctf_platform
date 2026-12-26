@@ -299,6 +299,9 @@ func hintCosts(db *gorm.DB) map[[2]uint]int {
 	return out
 }
 
+// AllHintCosts is the cost of opened hints by user and challenge.
+func AllHintCosts(db *gorm.DB) map[[2]uint]int { return hintCosts(db) }
+
 // HintCosts is the total cost of hints this user has opened, by challenge.
 func HintCosts(db *gorm.DB, userID uint) map[uint]int {
 	out := map[uint]int{}

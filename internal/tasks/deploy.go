@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,17 +118,6 @@ func runComposeNotify(parent context.Context, timeout time.Duration, dir string,
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return "", err
-	}
-	if err := cmd.Start(); err != nil {
-		return "", err
-	}
 	var buf bytes.Buffer
 	var mu sync.Mutex
 	var last time.Time
@@ -147,25 +135,15 @@ func runComposeNotify(parent context.Context, timeout time.Duration, dir string,
 			on(snap)
 		}
 	}
-	read := func(r io.Reader) {
-		tmp := make([]byte, 4096)
-		for {
-			n, err := r.Read(tmp)
-			if n > 0 {
-				chunk := append([]byte(nil), tmp[:n]...)
-				write(chunk)
-			}
-			if err != nil {
-				return
-			}
-		}
+	// One writer for both streams: Wait returns after everything is copied.
+	// WaitDelay keeps a leftover child that holds the pipe from blocking forever.
+	sink := writerFunc(write)
+	cmd.Stdout, cmd.Stderr = sink, sink
+	cmd.WaitDelay = 5 * time.Second
+	err = cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
 	}
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); read(stdout) }()
-	go func() { defer wg.Done(); read(stderr) }()
-	err = cmd.Wait()
-	wg.Wait()
 	mu.Lock()
 	out := strings.TrimSpace(buf.String())
 	mu.Unlock()
@@ -182,6 +160,13 @@ func runComposeNotify(parent context.Context, timeout time.Duration, dir string,
 		return out, fmt.Errorf("%w", err)
 	}
 	return out, nil
+}
+
+type writerFunc func([]byte)
+
+func (f writerFunc) Write(p []byte) (int, error) {
+	f(p)
+	return len(p), nil
 }
 
 func Up(dir string) (string, error) {

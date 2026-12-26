@@ -525,8 +525,10 @@ func applyReadme(spec *JeopardySpec, path string) {
 		case "description":
 			spec.Description = text
 		case "cost", "value":
-			if n, err := strconv.Atoi(strings.Fields(text)[0]); err == nil {
-				spec.Value = n
+			if f := strings.Fields(text); len(f) > 0 {
+				if n, err := strconv.Atoi(f[0]); err == nil {
+					spec.Value = n
+				}
 			}
 		case "flag":
 			spec.Flag = text

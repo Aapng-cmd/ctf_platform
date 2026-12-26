@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"html/template"
@@ -50,11 +51,23 @@ var fallbackHash = func() string {
 	return string(b)
 }()
 
+// CheckPassword spends the same time on a missing hash but never accepts it.
 func CheckPassword(hash, pw string) bool {
 	if hash == "" {
-		hash = fallbackHash
+		_ = bcrypt.CompareHashAndPassword([]byte(fallbackHash), []byte(pw))
+		return false
 	}
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) == nil
+}
+
+// MaxPassword is the bcrypt input limit in bytes. Longer input cannot be hashed.
+const MaxPassword = 72
+
+// SessionStamp ties a session cookie to the current password hash, so changing
+// the password ends every other session of that account.
+func SessionStamp(hash string) string {
+	sum := sha256.Sum256([]byte("ctf-session|" + hash))
+	return hex.EncodeToString(sum[:16])
 }
 
 func RandomHex(n int) string {
@@ -234,7 +247,14 @@ func ValidName(s string) bool {
 	return true
 }
 
+// ValidUserName also refuses an email address: login accepts a name or an email,
+// so such a name could shadow another player's account.
+func ValidUserName(s string) bool {
+	return ValidName(s) && !ValidEmail(strings.TrimSpace(s))
+}
+
 type RateLimiter struct {
+	swept   time.Time
 	mu      sync.Mutex
 	hits    map[string][]time.Time
 	window  time.Duration
@@ -250,6 +270,15 @@ func (r *RateLimiter) Allow(key string) bool {
 	defer r.mu.Unlock()
 	now := time.Now()
 	cut := now.Add(-r.window)
+	// Keys hold client input, so drop the idle ones or the map grows forever.
+	if now.Sub(r.swept) > r.window {
+		for k, arr := range r.hits {
+			if len(arr) == 0 || !arr[len(arr)-1].After(cut) {
+				delete(r.hits, k)
+			}
+		}
+		r.swept = now
+	}
 	arr := r.hits[key]
 	kept := arr[:0]
 	for _, t := range arr {

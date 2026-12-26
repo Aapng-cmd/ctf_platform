@@ -90,6 +90,20 @@ func (a *App) UserDetail(c *gin.Context) {
 	a.renderProfile(c, viewer, user)
 }
 
+// preloadMembers keeps hidden and banned players off public team pages.
+func (a *App) preloadMembers(viewer *models.User) *gorm.DB {
+	if viewer != nil && viewer.IsAdmin() {
+		return a.DB.Preload("Members")
+	}
+	return a.DB.Preload("Members", "hidden = ? AND banned = ?", false, false)
+}
+
+// takeSeat puts the user on a team only while the user has none.
+func (a *App) takeSeat(userID, teamID uint) bool {
+	res := a.DB.Model(&models.User{}).Where("id = ? AND team_id IS NULL", userID).Update("team_id", teamID)
+	return res.Error == nil && res.RowsAffected == 1
+}
+
 func (a *App) TeamsList(c *gin.Context) {
 	if !a.Store.IsTeams() {
 		c.Redirect(http.StatusFound, "/users")
@@ -100,7 +114,7 @@ func (a *App) TeamsList(c *gin.Context) {
 		a.HTML(c, http.StatusForbidden, "error.html", gin.H{"Title": "Forbidden", "Message": "Team listing is not available."})
 		return
 	}
-	q := a.DB.Preload("Members").Preload("Roster").Where("banned = ?", false)
+	q := a.preloadMembers(u).Preload("Roster").Where("banned = ?", false)
 	if u == nil || !u.IsAdmin() {
 		q = q.Where("hidden = ?", false)
 	}
@@ -121,7 +135,7 @@ func (a *App) TeamDetail(c *gin.Context) {
 	}
 	id, _ := strconv.Atoi(c.Param("id"))
 	var team models.Team
-	if err := a.DB.Preload("Members").Preload("Roster").First(&team, id).Error; err != nil {
+	if err := a.preloadMembers(viewer).Preload("Roster").First(&team, id).Error; err != nil {
 		a.HTML(c, http.StatusNotFound, "error.html", gin.H{"Title": "404", "Message": "Team not found"})
 		return
 	}
@@ -176,7 +190,15 @@ func (a *App) TeamNewPOST(c *gin.Context) {
 		c.Redirect(http.StatusFound, "/teams/new")
 		return
 	}
-	hash, _ := webutil.HashPassword(password)
+	if a.longPassword(c, password, "/teams/new") {
+		return
+	}
+	hash, err := webutil.HashPassword(password)
+	if err != nil {
+		a.flash(c, "danger", "Could not create team")
+		c.Redirect(http.StatusFound, "/teams/new")
+		return
+	}
 	team := models.Team{
 		Name: name, Password: hash, Website: strings.TrimSpace(c.PostForm("website")),
 		Affiliation: strings.TrimSpace(c.PostForm("affiliation")), Country: strings.TrimSpace(c.PostForm("country")),
@@ -187,12 +209,14 @@ func (a *App) TeamNewPOST(c *gin.Context) {
 		c.Redirect(http.StatusFound, "/teams/new")
 		return
 	}
-	cap := team.ID
+	if !a.takeSeat(u.ID, team.ID) {
+		// A parallel request already put this player on a team.
+		a.DB.Delete(&models.Team{}, team.ID)
+		a.flash(c, "warning", "You are already on a team")
+		c.Redirect(http.StatusFound, "/teams")
+		return
+	}
 	_ = a.DB.Model(&team).Update("captain_id", u.ID).Error
-	_ = cap
-	team.CaptainID = &u.ID
-	a.DB.Save(&team)
-	a.DB.Model(u).Update("team_id", team.ID)
 	a.rememberRoster(team.ID, u.ID, u.Name)
 	_ = ad.EnsureInstances(a.DB)
 	c.Redirect(http.StatusFound, "/teams/"+strconv.Itoa(int(team.ID)))
@@ -230,13 +254,13 @@ func (a *App) TeamJoinPOST(c *gin.Context) {
 	}
 	name := strings.TrimSpace(c.PostForm("name"))
 	password := c.PostForm("password")
-	if !a.AuthLimiter.Allow("team-join:" + c.ClientIP() + ":" + strings.ToLower(name)) {
+	if len(name) > 128 || !a.IPLimiter.Allow("team-join:"+c.ClientIP()) || !a.AuthLimiter.Allow("team-join:"+c.ClientIP()+":"+strings.ToLower(name)) {
 		a.flash(c, "danger", "Too many attempts. Wait a minute and try again.")
 		c.Redirect(http.StatusFound, "/teams/join")
 		return
 	}
 	var team models.Team
-	err := a.DB.Preload("Members").Where("name = ?", name).First(&team).Error
+	err := a.DB.Where("name = ?", name).First(&team).Error
 	if !webutil.CheckPassword(team.Password, password) || err != nil {
 		a.flash(c, "danger", "That team name or password is incorrect")
 		c.Redirect(http.StatusFound, "/teams/join")
@@ -247,7 +271,12 @@ func (a *App) TeamJoinPOST(c *gin.Context) {
 		c.Redirect(http.StatusFound, "/teams/join")
 		return
 	}
-	if max := a.Store.MaxTeamSize(); max > 0 && len(team.Members) >= max {
+	// The size is counted again under the lock, or parallel joins overfill the team.
+	a.teamMu.Lock()
+	defer a.teamMu.Unlock()
+	var members int64
+	a.DB.Model(&models.User{}).Where("team_id = ?", team.ID).Count(&members)
+	if max := a.Store.MaxTeamSize(); max > 0 && members >= int64(max) {
 		a.flash(c, "danger", "That team is already full")
 		c.Redirect(http.StatusFound, "/teams/join")
 		return
@@ -255,7 +284,11 @@ func (a *App) TeamJoinPOST(c *gin.Context) {
 	if team.EventID == 0 {
 		a.DB.Model(&team).Update("event_id", uint(a.Store.Int("ad_event_id", 0)))
 	}
-	a.DB.Model(u).Update("team_id", team.ID)
+	if !a.takeSeat(u.ID, team.ID) {
+		a.flash(c, "warning", "You are already on a team")
+		c.Redirect(http.StatusFound, "/teams")
+		return
+	}
 	a.rememberRoster(team.ID, u.ID, u.Name)
 	c.Redirect(http.StatusFound, "/teams/"+strconv.Itoa(int(team.ID)))
 }

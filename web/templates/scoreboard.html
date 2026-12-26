@@ -13,21 +13,21 @@
     <a class="btn btn-sm btn-outline-light" href="/dashboard" data-i18n="nav.dashboard">Dashboard</a>
   </div>
   <div class="table-responsive mb-4">
-    <table class="table table-striped align-middle">
+    <table class="table table-hover align-middle">
       <thead>
-        <tr><th data-i18n="score.place">Place</th><th data-i18n="score.team">Team</th><th data-i18n="score.attack">Attack</th><th data-i18n="score.defense">Defense</th><th data-i18n="score.sla">SLA</th><th data-i18n="score.lost">Lost</th><th data-i18n="score.down">Downtime</th><th data-i18n="score.total">Total</th></tr>
+        <tr><th class="place-col" data-i18n="score.place">Place</th><th data-i18n="score.team">Team</th><th class="num-col" data-i18n="score.attack">Attack</th><th class="num-col" data-i18n="score.defense">Defense</th><th class="num-col" data-i18n="score.sla">SLA</th><th class="num-col" data-i18n="score.lost">Lost</th><th class="num-col" data-i18n="score.down">Downtime</th><th class="num-col" data-i18n="score.total">Total</th></tr>
       </thead>
       <tbody>
         {{range .ADStandings}}
         <tr>
-          <td>{{.Place}}</td>
+          <td class="place-col"><span class="place place-{{.Place}}">{{.Place}}</span></td>
           <td><a href="/teams/{{.AccountID}}">{{.Name}}</a></td>
-          <td>{{.Attack}}</td>
-          <td>{{.Defense}}</td>
-          <td>{{.SLA}}</td>
-          <td>{{if .Lost}}−{{.Lost}}{{else}}0{{end}}</td>
-          <td>{{if .Down}}−{{.Down}}{{else}}0{{end}}</td>
-          <td><strong>{{.ScoreLabel}}</strong></td>
+          <td class="num-col">{{.Attack}}</td>
+          <td class="num-col">{{.Defense}}</td>
+          <td class="num-col">{{.SLA}}</td>
+          <td class="num-col">{{if .Lost}}−{{.Lost}}{{else}}0{{end}}</td>
+          <td class="num-col">{{if .Down}}−{{.Down}}{{else}}0{{end}}</td>
+          <td class="num-col"><strong>{{.ScoreLabel}}</strong></td>
         </tr>
         {{else}}
         <tr><td colspan="8" class="text-muted" data-i18n="score.empty">No scores yet.</td></tr>
@@ -38,19 +38,20 @@
   {{end}}
 
   {{if .IsJeopardy}}
+  {{$top := 0}}{{range $i, $s := .Standings}}{{if eq $i 0}}{{$top = $s.Score}}{{end}}{{end}}
   {{if .IsAD}}<h4 data-i18n="score.jeopardy">Jeopardy</h4>{{end}}
   <div class="table-responsive">
-    <table class="table table-striped align-middle">
+    <table class="table table-hover align-middle">
       <thead>
-        <tr><th data-i18n="score.place">Place</th><th data-i18n="score.user">User</th><th data-i18n="score.score">Score</th><th data-i18n="admin.solves">Solves</th></tr>
+        <tr><th class="place-col" data-i18n="score.place">Place</th><th data-i18n="score.user">User</th><th class="num-col" data-i18n="score.score">Score</th><th class="num-col" data-i18n="admin.solves">Solves</th></tr>
       </thead>
       <tbody>
         {{range .Standings}}
         <tr {{if and $.User (eq .AccountID $.User.ID)}}id="score-me" class="score-me"{{end}}>
-          <td>{{.Place}}</td>
+          <td class="place-col"><span class="place place-{{.Place}}">{{.Place}}</span></td>
           <td><a href="/users/{{.AccountID}}">{{.Name}}</a></td>
-          <td>{{.Score}}</td>
-          <td>{{.Solves}}</td>
+          <td class="num-col score-cell">{{.Score}}{{if and (gt $top 0) (ge .Score 0)}}<span class="score-bar" aria-hidden="true"><i style="--v:{{.Score}};--t:{{$top}}"></i></span>{{end}}</td>
+          <td class="num-col">{{.Solves}}</td>
         </tr>
         {{else}}
         <tr><td colspan="4" class="text-muted" data-i18n="score.empty">No scores yet.</td></tr>

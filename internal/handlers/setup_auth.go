@@ -36,9 +36,12 @@ func (a *App) SetupPOST(c *gin.Context) {
 	adminName := strings.TrimSpace(c.PostForm("name"))
 	adminEmail := strings.TrimSpace(c.PostForm("email"))
 	adminPass := c.PostForm("password")
-	if name == "" || !webutil.ValidName(adminName) || !webutil.ValidEmail(adminEmail) || len(adminPass) < 6 {
+	if name == "" || !webutil.ValidUserName(adminName) || !webutil.ValidEmail(adminEmail) || len(adminPass) < 6 {
 		a.flash(c, "danger", "Please fill all required fields. Password must be at least 6 characters.")
 		c.Redirect(http.StatusFound, "/setup")
+		return
+	}
+	if a.longPassword(c, adminPass, "/setup") {
 		return
 	}
 	_, zone, zerr := loadZone(c.PostForm("timezone"))
@@ -99,9 +102,7 @@ func (a *App) SetupPOST(c *gin.Context) {
 		"max_team_size":           "0",
 		"theme":                   "core",
 	})
-	s := sessions.Default(c)
-	s.Set("user_id", int(admin.ID))
-	_ = s.Save()
+	a.signIn(c, &admin)
 	c.Redirect(http.StatusFound, "/admin/config")
 }
 
@@ -134,7 +135,8 @@ func (a *App) LoginGET(c *gin.Context) {
 func (a *App) LoginPOST(c *gin.Context) {
 	name := strings.TrimSpace(c.PostForm("name"))
 	password := c.PostForm("password")
-	if !a.AuthLimiter.Allow("login:" + c.ClientIP() + ":" + strings.ToLower(name)) {
+	// The first bucket stops one client from walking through many accounts.
+	if len(name) > 128 || !a.IPLimiter.Allow("login:"+c.ClientIP()) || !a.AuthLimiter.Allow("login:"+c.ClientIP()+":"+strings.ToLower(name)) {
 		a.flash(c, "danger", "Too many attempts. Wait a minute and try again.")
 		c.Redirect(http.StatusFound, "/login")
 		return
@@ -151,9 +153,7 @@ func (a *App) LoginPOST(c *gin.Context) {
 		c.Redirect(http.StatusFound, "/login")
 		return
 	}
-	s := sessions.Default(c)
-	s.Set("user_id", int(u.ID))
-	_ = s.Save()
+	a.signIn(c, &u)
 	next := webutil.SafeNext(c.PostForm("next"), "/challenges")
 	if next == "" {
 		next = "/challenges"
@@ -189,9 +189,12 @@ func (a *App) RegisterPOST(c *gin.Context) {
 	website := strings.TrimSpace(c.PostForm("website"))
 	affiliation := strings.TrimSpace(c.PostForm("affiliation"))
 	country := strings.TrimSpace(c.PostForm("country"))
-	if !webutil.ValidName(name) || !webutil.ValidEmail(email) || len(password) < 6 {
+	if !webutil.ValidUserName(name) || !webutil.ValidEmail(email) || len(password) < 6 {
 		a.flash(c, "danger", "Invalid registration details. Password must be at least 6 characters.")
 		c.Redirect(http.StatusFound, "/register")
+		return
+	}
+	if a.longPassword(c, password, "/register") {
 		return
 	}
 	hash, err := webutil.HashPassword(password)
@@ -210,9 +213,7 @@ func (a *App) RegisterPOST(c *gin.Context) {
 		c.Redirect(http.StatusFound, "/register")
 		return
 	}
-	s := sessions.Default(c)
-	s.Set("user_id", int(u.ID))
-	_ = s.Save()
+	a.signIn(c, &u)
 	c.Redirect(http.StatusFound, "/challenges")
 }
 
@@ -243,6 +244,11 @@ func (a *App) SettingsPOST(c *gin.Context) {
 	}
 	email := strings.TrimSpace(c.PostForm("email"))
 	nameChanged := name != u.Name
+	if nameChanged && webutil.ValidEmail(name) {
+		a.flash(c, "danger", "A name cannot be an email address")
+		c.Redirect(http.StatusFound, "/settings")
+		return
+	}
 	emailChanged := webutil.ValidEmail(email) && email != u.Email
 	password := c.PostForm("password")
 	if nameChanged || emailChanged || password != "" {
@@ -262,6 +268,9 @@ func (a *App) SettingsPOST(c *gin.Context) {
 			c.Redirect(http.StatusFound, "/settings")
 			return
 		}
+		if a.longPassword(c, password, "/settings") {
+			return
+		}
 		hash, err := webutil.HashPassword(password)
 		if err != nil {
 			a.flash(c, "danger", "Could not update profile")
@@ -274,6 +283,11 @@ func (a *App) SettingsPOST(c *gin.Context) {
 		a.flash(c, "danger", "That name or email is already taken")
 		c.Redirect(http.StatusFound, "/settings")
 		return
+	}
+	if hash, ok := updates["password"].(string); ok {
+		// Other sessions of this account end; this one continues.
+		u.Password = hash
+		a.signIn(c, u)
 	}
 	if err := a.saveAvatar(c, u.ID); err != nil {
 		a.flash(c, "danger", err.Error())

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -463,7 +464,11 @@ func (e *Engine) postChecker(url, action string, inst models.ADInstance, flag st
 	}
 	defer res.Body.Close()
 	var out checkerResp
-	_ = json.NewDecoder(res.Body).Decode(&out)
+	_ = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&out)
+	// The text comes from a checker that repeats what a team's service said.
+	if msg := []rune(out.Message); len(msg) > 240 {
+		out.Message = string(msg[:240])
+	}
 	st := strings.ToUpper(strings.TrimSpace(out.Status))
 	switch st {
 	case models.CheckOK, models.CheckDown, models.CheckCorrupt, models.CheckMumble:

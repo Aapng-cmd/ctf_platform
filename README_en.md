@@ -38,7 +38,7 @@ Saving a form, including a file upload, goes through `fetch`. The tab does not r
 
 ## Attack-Defense
 
-Jeopardy stays available. Start and stop Attack-Defense from **Admin → Attack-Defense**. Only one event runs at a time. Pause does not archive it. Stop saves the dashboard by round, without team addresses, and stops and removes the checkers. Checkers are not stored in the archive. The archive replays that dashboard round by round or at 1x, 2x and 4x, and lists every change of the round coefficients.
+Jeopardy stays available. Start and stop Attack-Defense from **Admin → Attack-Defense**. Only one event runs at a time. Pause does not archive it. Stop saves the dashboard by round, without team addresses, then removes the checkers, the Attack-Defense services and the teams. The saved rounds keep the names and scores, so the archive does not depend on those rows. Checkers are not stored in the archive. Only an admin can delete an archive record. The archive replays that dashboard round by round or at 1x, 2x and 4x, and lists every change of the round coefficients.
 
 Deploy chain:
 

@@ -134,6 +134,7 @@ func (a *App) APIScoreboardTop(c *gin.Context) {
 		Joins("JOIN challenges ON challenges.id = solves.challenge_id").
 		Joins("JOIN users ON users.id = solves.user_id").
 		Joins("LEFT JOIN teams ON teams.id = solves.team_id").
+		Where("challenges.state = ?", models.StateVisible).
 		Order("solves.date ASC")
 	if fr := a.freezeFor(u); fr != nil {
 		q = q.Where("solves.date <= ?", *fr)
@@ -142,13 +143,14 @@ func (a *App) APIScoreboardTop(c *gin.Context) {
 	q.Scan(&rows)
 	graph := map[string][]gin.H{}
 	scores := map[uint]int{}
+	costs := scoring.AllHintCosts(a.DB)
 	for _, r := range rows {
 		id := r.UserID
 		name := r.UserName
 		if !ids[id] {
 			continue
 		}
-		scores[id] += r.Value
+		scores[id] += scoring.Awarded(r.Value, costs[[2]uint{id, r.ChallengeID}])
 		graph[name] = append(graph[name], gin.H{"date": r.Date, "score": scores[id]})
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": graph})
@@ -347,6 +349,9 @@ func publicTeam(t models.Team, admin, withMembers bool) gin.H {
 	if withMembers {
 		members := make([]gin.H, 0, len(t.Members))
 		for _, m := range t.Members {
+			if !admin && (m.Hidden || m.Banned) {
+				continue
+			}
 			members = append(members, publicUser(m, admin))
 		}
 		out["members"] = members

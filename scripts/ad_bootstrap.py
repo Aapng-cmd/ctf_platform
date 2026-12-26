@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Create an Attack-Defense admin, three teams, and a preparation window.
 
-Also starts the bucket service once per team on the same port and a different
-lab address, uploads only the checker, creates the service, and saves hosts.
-The platform does not start the vulnerable container.
+Starts the event first (it begins paused; teams exist only while it is
+running), then one vulnbox per team on the same port and a different lab
+address. Uploads only the checker, creates the service, and saves hosts.
+Settings are saved after that, so the preparation window starts when the
+stand is ready and the engine is unpaused. The platform does not start the
+vulnerable container.
 
     python3 scripts/ad_bootstrap.py
     BASE=https://ctf.local PREP_MINUTES=10 python3 scripts/ad_bootstrap.py
@@ -38,6 +41,7 @@ TASK_DIR = os.environ.get("TASK_DIR", "/home/kali/my_AD_examples/AD1/bucket")
 CHECKER_ZIP = os.environ.get("CHECKER_ZIP", "/home/kali/my_AD_examples/AD1/bucket/bucket.zip")
 BASE_PORT = int(os.environ.get("BASE_PORT", "18101"))
 CHECKER_HOST = os.environ.get("CHECKER_HOST", "127.0.0.1")
+SERVICE = os.environ.get("SERVICE", "").strip() or os.path.basename(os.path.normpath(TASK_DIR)) or "bucket"
 
 ADMIN = {
     "name": os.environ.get("ADMIN_NAME", "adadmin"),
@@ -112,8 +116,6 @@ def setup(admin):
         "nonce": nonce.group(1),
         "ctf_name": "AD",
         "ctf_description": "Attack-Defense test",
-        "game_mode": "attack_defense",
-        "user_mode": "teams",
         "timezone": host_timezone(),
         "name": ADMIN["name"],
         "email": ADMIN["email"],
@@ -136,17 +138,35 @@ def login_admin():
     return admin
 
 
-def configure(admin):
-    nonce, _ = admin.nonce("/admin/ad")
-    _, final, body = admin.open("/admin/ad/config", {
+def save_ad_config(admin, minutes, paused):
+    nonce, page = admin.nonce("/admin/ad")
+    form = {
         "nonce": nonce,
         "ad_round_seconds": "60",
         "ad_flag_lifetime_rounds": "3",
         "ad_flag_prefix": "FLAG{",
-        "ad_prep_minutes": PREP_MINUTES,
-    })
+        "ad_prep_minutes": str(minutes),
+        "ad_attack_reward": input_value(page, "ad_attack_reward"),
+        "ad_defense_reward": input_value(page, "ad_defense_reward"),
+        "ad_lost_penalty": input_value(page, "ad_lost_penalty"),
+        "ad_sla_reward": input_value(page, "ad_sla_reward"),
+        "ad_down_penalty": input_value(page, "ad_down_penalty"),
+    }
+    if paused:
+        form["ad_paused"] = "on"
+    _, final, body = admin.open("/admin/ad/config", form)
     must("/admin/ad" in final, "could not save AD settings:\n" + body[:400])
+
+
+def configure(admin):
+    # The same duration keeps the previous window. Clear it first so a new
+    # event gets a full preparation period, then leave the engine running.
+    minutes = int(PREP_MINUTES)
+    if minutes > 0:
+        save_ad_config(admin, 0, True)
+    save_ad_config(admin, minutes, False)
     print("preparation window saved, engine unpaused")
+    return datetime.now(timezone.utc).replace(microsecond=0)
 
 
 def input_value(page, name):
@@ -173,12 +193,7 @@ def save_timezone(admin, zone):
         "nonce": nonce,
         "ctf_name": input_value(page, "ctf_name"),
         "ctf_description": textarea_value(page, "ctf_description"),
-        "game_mode": selected_value(page, "game_mode"),
-        "user_mode": selected_value(page, "user_mode"),
         "timezone": zone,
-        "start": input_value(page, "start"),
-        "end": input_value(page, "end"),
-        "freeze": input_value(page, "freeze"),
         "challenge_visibility": selected_value(page, "challenge_visibility"),
         "score_visibility": selected_value(page, "score_visibility"),
         "account_visibility": selected_value(page, "account_visibility"),
@@ -189,7 +204,11 @@ def save_timezone(admin, zone):
     print("timezone %s" % zone)
 
 
-def create_team(user, email, user_password, team_password):
+def team_page(final):
+    return "/teams/" in final and "/teams/new" not in final and "/teams/join" not in final
+
+
+def create_team(admin, user, email, user_password, team_password):
     player = Client()
     _, url, page = player.open("/register")
     if "/register" in url:
@@ -215,7 +234,33 @@ def create_team(user, email, user_password, team_password):
         "name": user,
         "password": team_password,
     })
-    must("/teams/" in final and "/teams/new" not in final, "team %s was not created:\n%s" % (user, body[:400]))
+    if not team_page(final):
+        # A stopped event keeps the name. The archive already stored it, so the
+        # closed row can be removed and the name used for this event.
+        must("already taken" in body, "team %s was not created:\n%s" % (user, body[:400]))
+        _, _, listing = player.open("/teams")
+        found = re.search(r'href="/teams/(\d+)">%s</a>' % re.escape(user), listing)
+        must(found, "team %s is taken, but it is not on /teams" % user)
+        nonce, _ = player.nonce("/teams/join")
+        _, final, body = player.open("/teams/join", {
+            "nonce": nonce,
+            "name": user,
+            "password": team_password,
+        })
+        if not team_page(final):
+            must("That team is closed" in body, "team %s was not created:\n%s" % (user, body[:400]))
+            team_id = found.group(1)
+            nonce, _ = admin.nonce("/admin/teams/" + team_id)
+            _, gone, _ = admin.open("/admin/teams/%s/delete" % team_id, {"nonce": nonce})
+            must("/admin/teams" in gone, "could not remove closed team %s" % user)
+            nonce, _ = player.nonce("/teams/new")
+            _, final, body = player.open("/teams/new", {
+                "nonce": nonce,
+                "name": user,
+                "password": team_password,
+            })
+            must(team_page(final), "team %s was not created:\n%s" % (user, body[:400]))
+            print("closed team %s removed" % user)
     print("team %s ready" % user)
 
 
@@ -246,32 +291,67 @@ def ensure_addr(host):
     print("lab address %s/32 on lo" % host)
 
 
-def start_vulnbox(team, index):
+def task_publish():
+    """Service name, the port inside the image, and named data volumes.
+
+    The published host port in the task file is ignored. Apache in the bucket
+    image listens on 8080, not 80, after the last task update.
+    """
+    global SERVICE
+    text = ""
+    for name in ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"):
+        path = os.path.join(TASK_DIR, name)
+        if os.path.isfile(path):
+            text = open(path, encoding="utf-8").read()
+            break
+    if not os.environ.get("SERVICE", "").strip():
+        match = re.search(r"(?m)^  ([A-Za-z0-9_.-]+):\s*$", text)
+        if match:
+            SERVICE = match.group(1)
+    picked = os.environ.get("CONTAINER_PORT", "").strip()
+    if picked:
+        inner = int(picked)
+    else:
+        match = re.search(r'(?m)^\s*-\s*["\']?(?:[0-9.]+:)?\d+:(\d+)', text)
+        inner = int(match.group(1)) if match else 80
+    volumes = []
+    for src, dst in re.findall(r"(?m)^\s*-\s*([A-Za-z][A-Za-z0-9_.-]*):(\S+)", text):
+        dst = dst.split(":", 1)[0]
+        if (src, dst) not in volumes:
+            volumes.append((src, dst))
+    return inner, volumes
+
+
+def start_vulnbox(team, index, inner, volumes):
     host = team_addr(index)
     ensure_addr(host)
-    handle = tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False)
-    handle.write(
+    body = (
         "services:\n"
-        "  bucket:\n"
-        "    image: adtest-bucket\n"
+        "  %s:\n"
+        "    image: adtest-%s\n"
         "    build: .\n"
         "    ports:\n"
-        '      - "%s:%d:80"\n'
-        "    volumes:\n"
-        "      - silo-data:/data\n"
+        '      - "%s:%d:%d"\n'
         "    restart: unless-stopped\n"
-        "volumes:\n"
-        "  silo-data:\n" % (host, BASE_PORT)
-    )
+    ) % (SERVICE, SERVICE, host, BASE_PORT, inner)
+    if volumes:
+        body += "    volumes:\n"
+        for src, dst in volumes:
+            body += "      - %s:%s\n" % (src, dst)
+        body += "volumes:\n"
+        for src, _ in volumes:
+            body += "  %s:\n" % src
+    handle = tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False)
+    handle.write(body)
     handle.close()
     cmd = [
         "docker", "compose",
-        "-p", "bucket-" + team,
+        "-p", "%s-%s" % (SERVICE, team),
         "--project-directory", TASK_DIR,
         "-f", handle.name,
         "up", "-d", "--build",
     ]
-    print("starting bucket-%s on %s:%d" % (team, host, BASE_PORT))
+    print("starting %s-%s on %s:%d -> %d" % (SERVICE, team, host, BASE_PORT, inner))
     # Drop the previous database. A fresh checker state cannot log into leftover accounts.
     subprocess.run(cmd[:-3] + ["down", "-v"], text=True)
     proc = subprocess.run(cmd, text=True)
@@ -299,18 +379,33 @@ def upload_checker(admin):
     print("checker archive uploaded")
 
 
+def checker_state_path():
+    picked = os.environ.get("CHECKER_STATE", "").strip()
+    if not picked:
+        try:
+            text = open(os.path.join(TASK_DIR, "checker", "Dockerfile"), encoding="utf-8").read()
+        except OSError:
+            text = ""
+        match = re.search(r"(?m)^ENV\s+STATE_PATH=(\S+)", text)
+        picked = match.group(1) if match else "/var/lib/checker/%s.json" % SERVICE
+    if not re.fullmatch(r"/var/lib/checker/[A-Za-z0-9_.-]+", picked):
+        sys.exit("checker state path is not under /var/lib/checker: %s" % picked)
+    return picked
+
+
 def reset_checker_state():
     """Drop accounts remembered by a previous stand. A fresh vulnbox has none of them."""
     names = subprocess.check_output(["docker", "ps", "--format", "{{.Names}}"], text=True).split()
-    checkers = [name for name in names if "_checker_" in name]
+    checkers = [name for name in names if "-checker-" in name or "_checker_" in name]
     must(checkers, "checker container is not running")
+    state = checker_state_path()
     for name in checkers:
         proc = subprocess.run(
-            ["docker", "exec", name, "sh", "-c", "printf '%s\\n' '{\"teams\":{}}' > /var/lib/checker/bucket.json"],
+            ["docker", "exec", name, "sh", "-c", "printf '%s\\n' '{\"teams\":{}}' > " + state],
             text=True,
         )
         must(proc.returncode == 0, "could not reset checker state in %s" % name)
-        print("checker state reset in %s" % name)
+        print("checker state reset in %s (%s)" % (name, state))
 
 
 def wait_checker(admin):
@@ -340,8 +435,8 @@ def wait_checker(admin):
 
 def create_service(admin):
     nonce, page = admin.nonce("/admin/ad")
-    if re.search(r'name="name" value="bucket"', page):
-        print("service bucket already exists")
+    if re.search(r'name="name" value="%s"' % re.escape(SERVICE), page):
+        print("service %s already exists" % SERVICE)
         return
     found = re.findall(
         r'data-checker-id="(\d+)" data-checker-name="([^"]*)" data-checker-status="([^"]*)"',
@@ -351,12 +446,12 @@ def create_service(admin):
     must(running, "no running checker on the AD page")
     _, final, body = admin.open("/admin/ad/services", {
         "nonce": nonce,
-        "name": "bucket",
+        "name": SERVICE,
         "port": str(BASE_PORT),
         "checker_id": running[-1][0],
     })
-    must("/admin/ad" in final and 'value="bucket"' in body, "could not create service:\n" + body[:500])
-    print("service bucket port %d checker %s" % (BASE_PORT, running[-1][0]))
+    must("/admin/ad" in final and ('value="%s"' % SERVICE) in body, "could not create service:\n" + body[:500])
+    print("service %s port %d checker %s" % (SERVICE, BASE_PORT, running[-1][0]))
 
 
 def assign_hosts(admin):
@@ -384,25 +479,27 @@ def start_ad(admin):
     nonce, page = admin.nonce("/admin/ad")
     if 'action="/admin/ad/stop"' in page:
         print("AD already running")
-        return
+        return False
     _, final, body = admin.open("/admin/ad/start", {"nonce": nonce})
     must("/admin/ad" in final or "/archive" in final, "could not start AD:\n" + body[:400])
     print("AD started")
+    return True
 
 
 def main():
     fresh = setup(ADMIN)
     admin = login_admin()
-    start = datetime.now(timezone.utc).replace(microsecond=0)
-    if fresh:
-        configure(admin)
+    # Start before creating teams: a team can be opened only during an event,
+    # and starting one closes teams left over from the previous event.
+    started = start_ad(admin)
     for user, email, user_password, team_password in TEAMS:
-        create_team(user, email, user_password, team_password)
+        create_team(admin, user, email, user_password, team_password)
     save_timezone(admin, host_timezone())
     launched = False
     if os.path.isdir(TASK_DIR) and os.path.isfile(CHECKER_ZIP):
+        inner, volumes = task_publish()
         for i, (team, *_) in enumerate(TEAMS):
-            start_vulnbox(team, i)
+            start_vulnbox(team, i, inner, volumes)
         upload_checker(admin)
         wait_checker(admin)
         reset_checker_state()
@@ -411,8 +508,7 @@ def main():
         launched = True
     else:
         print("task dir or checker zip is missing, skipped service launch")
-    start_ad(admin)
-    end = start + timedelta(minutes=int(PREP_MINUTES))
+    window = configure(admin) if fresh or started else None
     print()
     print("Admin")
     print("  url       %s/login" % BASE)
@@ -426,13 +522,14 @@ def main():
         print("    email     %s" % email)
         print("    team      %s / %s" % (user, team_password))
     print("Timezone    %s" % host_timezone())
-    if fresh:
+    if window:
+        end = window + timedelta(minutes=int(PREP_MINUTES))
         print("Preparation")
-        print("  start     %s" % start.strftime("%Y-%m-%d %H:%M:%S UTC"))
+        print("  start     %s" % window.strftime("%Y-%m-%d %H:%M:%S UTC"))
         print("  minutes   %s" % PREP_MINUTES)
         print("  checkers  %s" % end.strftime("%Y-%m-%d %H:%M:%S UTC"))
     if launched:
-        print("Bucket")
+        print(SERVICE)
         print("  task      %s" % TASK_DIR)
         print("  checker   %s" % CHECKER_ZIP)
         for i, (team, *_) in enumerate(TEAMS):

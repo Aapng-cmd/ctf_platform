@@ -7,18 +7,20 @@
     <input id="chal-search" class="form-control page-search" data-i18n-placeholder="challenges.search" placeholder="Search">
   </div>
   {{range .Categories}}
-  <section class="mb-4 chal-cat" data-cat="{{.Name}}">
+  <section class="chal-cat{{if not .Total}} is-empty{{end}}" data-cat="{{.Name}}">
     <button type="button" class="category-toggle" aria-expanded="false">
-      <span class="cat-caret" aria-hidden="true">▸</span>
+      <i class="flag" data-cat="{{.Name}}" aria-hidden="true"></i>
       <span>{{.Name}}</span>
+      <span class="cat-progress" aria-hidden="true">{{if .Total}}<i style="--v:{{.Solved}};--t:{{.Total}}"></i>{{end}}</span>
       <span class="cat-count">{{.Solved}}/{{.Total}}</span>
+      <i class="bi bi-chevron-right cat-caret" aria-hidden="true"></i>
     </button>
     <div class="row g-3 chal-cat-body" hidden>
       {{range .Items}}
       <div class="col-sm-6 col-md-4 col-lg-3 chal-card" data-name="{{.Name}}">
         <button class="challenge-button {{if has $.Solved .ID}}solved{{end}}" data-id="{{.ID}}">
-          <div class="chal-name">{{.Name}}</div>
-          <span class="chal-points">{{.Value}}</span>
+          <span class="chal-name">{{.Name}}</span>
+          <span class="chal-foot"><span class="chal-points">{{.Value}}</span><i class="bi bi-check-circle-fill chal-done" title="Solved" data-i18n-title="challenges.solved"></i></span>
         </button>
       </div>
       {{end}}

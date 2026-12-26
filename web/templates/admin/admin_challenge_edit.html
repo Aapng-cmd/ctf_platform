@@ -78,7 +78,7 @@
       </div>
       {{end}}
     </div>
-    <button type="button" class="btn btn-sm btn-outline-light mb-4" onclick="addFlag()" data-i18n="Add flag">Add flag</button>
+    <button type="button" class="btn btn-sm btn-outline-light mb-4" data-add-row="flags" data-i18n="Add flag">Add flag</button>
 
     <h5 data-i18n="Hints">Hints</h5>
     <div id="hints">
@@ -96,7 +96,7 @@
       </div>
       {{end}}
     </div>
-    <button type="button" class="btn btn-sm btn-outline-light mb-4" onclick="addHint()" data-i18n="Add hint">Add hint</button>
+    <button type="button" class="btn btn-sm btn-outline-light mb-4" data-add-row="hints" data-i18n="Add hint">Add hint</button>
 
     <h5 data-i18n="Files">Files</h5>
     {{if .Challenge.Files}}
@@ -140,14 +140,4 @@
   {{end}}
 </main>
 </div>
-<script>
-function addFlag(){
-  document.getElementById('flags').insertAdjacentHTML('beforeend',
-    '<div class="row g-2 mb-2"><div class="col-md-6"><input class="form-control" name="flag_content" placeholder="flag{...}"></div><div class="col-md-3"><select class="form-select" name="flag_type"><option value="static">static</option><option value="regex">regex</option></select></div><div class="col-md-3"><select class="form-select" name="flag_data"><option value="">case sensitive</option><option value="case_insensitive">case insensitive</option></select></div></div>');
-}
-function addHint(){
-  document.getElementById('hints').insertAdjacentHTML('beforeend',
-    '<div class="row g-2 mb-2"><div class="col-md-3"><input class="form-control" name="hint_title" placeholder="Title"></div><div class="col-md-7"><input class="form-control" name="hint_content" placeholder="Content"></div><div class="col-md-2"><input class="form-control" type="text" inputmode="numeric" name="hint_cost" placeholder="Cost"></div></div>');
-}
-</script>
 {{template "footer" .}}
